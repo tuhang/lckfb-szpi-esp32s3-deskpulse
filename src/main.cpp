@@ -274,7 +274,8 @@ static void poll_boot_button() {
         last_down = false;
         uint32_t dur = now - press_ms;
         if (dur > 35) {
-            if (g_state.mode == AppMode::CAMERA && dur < 500) {
+            if (g_state.mode == AppMode::CAMERA && dur >= 450) {
+                // In Camera mode: tap screen or long-press BOOT to shoot; short-press BOOT always cycles page!
                 mode_camera_trigger_shutter();
             } else {
                 uint8_t next = ((uint8_t)g_state.mode + 1) % (uint8_t)AppMode::COUNT;
@@ -297,6 +298,9 @@ static void draw_mode_dots(GfxCanvas &gfx) {
 }
 
 void setup() {
+    // Crucial: default ESP32 HardwareSerial RX buffer is only 256B, which overflows
+    // during 60MHz LCD DMA flush when receiving 500-700B JSON/cover/bitmap packets!
+    Serial.setRxBufferSize(4096);
     Serial.begin(460800);
     delay(250);
 
@@ -411,6 +415,7 @@ void loop() {
         }
         draw_mode_dots(s_gfx);
         bsp_lcd_flush(s_gfx.buffer());
+        poll_serial();
     } else {
         delay(40);
     }

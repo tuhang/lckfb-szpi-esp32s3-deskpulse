@@ -1,5 +1,4 @@
 use std::collections::VecDeque;
-use std::ffi::c_void;
 use std::os::windows::process::CommandExt;
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
@@ -8,9 +7,6 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 const CREATE_NO_WINDOW: u32 = 0x08000000;
-const WH_KEYBOARD_LL: i32 = 13;
-const WM_KEYDOWN: usize = 0x0100;
-const WM_SYSKEYDOWN: usize = 0x0104;
 
 static KEY_COUNTER: AtomicU32 = AtomicU32::new(0);
 static RESET_SIT_FLAG: AtomicBool = AtomicBool::new(false);
@@ -38,41 +34,15 @@ struct LASTINPUTINFO {
     dwTime: u32,
 }
 
-#[repr(C)]
-struct MSG {
-    hwnd: *mut c_void,
-    message: u32,
-    wParam: usize,
-    lParam: isize,
-    time: u32,
-    pt_x: i32,
-    pt_y: i32,
-}
-
 #[link(name = "user32")]
 extern "system" {
-    fn SetWindowsHookExW(
-        idHook: i32,
-        lpfn: unsafe extern "system" fn(i32, usize, isize) -> isize,
-        hmod: *mut c_void,
-        dwThreadId: u32,
-    ) -> *mut c_void;
-    fn CallNextHookEx(hhk: *mut c_void, nCode: i32, wParam: usize, lParam: isize) -> isize;
-    fn GetMessageW(lpMsg: *mut MSG, hWnd: *mut c_void, min: u32, max: u32) -> i32;
+    fn GetAsyncKeyState(vKey: i32) -> i16;
     fn GetLastInputInfo(plii: *mut LASTINPUTINFO) -> i32;
 }
 
 #[link(name = "kernel32")]
 extern "system" {
     fn GetTickCount() -> u32;
-}
-
-// Privacy-safe: ONLY increments an integer counter on keydown; NEVER inspects vkCode!
-unsafe extern "system" fn kb_hook_proc(code: i32, wparam: usize, lparam: isize) -> isize {
-    if code >= 0 && (wparam == WM_KEYDOWN || wparam == WM_SYSKEYDOWN) {
-        KEY_COUNTER.fetch_add(1, Ordering::Relaxed);
-    }
-    CallNextHookEx(std::ptr::null_mut(), code, wparam, lparam)
 }
 
 fn get_idle_seconds() -> u32 {
@@ -154,7 +124,6 @@ fn poll_orca_cli() -> Option<(i32, i32, i32, i32, String)> {
         }
     }
 
-    // Keep workspace name clean ASCII for ESP32 5x7 font (fallback "ORCA" if non-ASCII)
     let clean_ws: String = best_ws
         .chars()
         .filter(|c| c.is_ascii_graphic() || *c == ' ')
@@ -172,14 +141,30 @@ pub fn spawn_flow_orca_threads<F>(out: Arc<Mutex<FlowOrcaState>>, on_sit_alert: 
 where
     F: Fn(i32) + Send + 'static,
 {
-    // 1) Low-level keyboard count hook thread
-    thread::spawn(|| unsafe {
-        let h = SetWindowsHookExW(WH_KEYBOARD_LL, kb_hook_proc, std::ptr::null_mut(), 0);
-        if h.is_null() {
-            return;
+    // 1) Privacy-safe 50Hz rising-edge keyboard cadence counter (no hook limits, works across all windows)
+    thread::spawn(|| {
+        let mut prev_down = [false; 256];
+        loop {
+            let mut inc = 0u32;
+            unsafe {
+                // Scan standard keyboard VKs (0x08 Backspace .. 0xDE OEM quotes; skips mouse buttons 0x01..0x06)
+                for vk in 0x08usize..=0xDEusize {
+                    // Skip modifier generic aliases (0x10..0x12) so Shift/Ctrl/Alt aren't double-counted with L/R variants
+                    if vk == 0x10 || vk == 0x11 || vk == 0x12 {
+                        continue;
+                    }
+                    let down = (GetAsyncKeyState(vk as i32) as u16 & 0x8000) != 0;
+                    if down && !prev_down[vk] {
+                        inc += 1;
+                    }
+                    prev_down[vk] = down;
+                }
+            }
+            if inc > 0 {
+                KEY_COUNTER.fetch_add(inc, Ordering::Relaxed);
+            }
+            thread::sleep(Duration::from_millis(20));
         }
-        let mut msg: MSG = std::mem::zeroed();
-        while GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0) > 0 {}
     });
 
     // 2) KPM & Sit Eye-Care calculator (1Hz)

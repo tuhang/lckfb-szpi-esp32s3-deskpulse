@@ -1255,7 +1255,7 @@ fn run_serial_worker(st: Arc<SharedState>) {
             if !photo_active && last_fft_tx.elapsed() >= Duration::from_millis(60) {
                 last_fft_tx = Instant::now();
                 let a = st.audio.lock().unwrap().clone();
-                if a.active || st.cfg.lock().unwrap().mode == 5 {
+                if a.active || st.cfg.lock().unwrap().mode == 4 {
                     let bs: Vec<String> = a.bands.iter().map(|v| v.to_string()).collect();
                     let fft_line = format!("{{\"fft\":[{}]}}\n", bs.join(","));
                     if !ser.write_all(fft_line.as_bytes()) { break; }

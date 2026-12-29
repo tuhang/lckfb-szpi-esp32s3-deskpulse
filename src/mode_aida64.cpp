@@ -168,10 +168,14 @@ static void render_btop(GfxCanvas &gfx) {
         draw_btop_box(gfx, x, y, w, h, bg, bd, "mem & gpu", violet, fan_s, txt_dm);
 
         char s1[24], s2[24], s3[24];
-        snprintf(s1, sizeof(s1), "%.1f/%.0fG", g_state.aida.ram_used_gb, g_state.aida.ram_total_gb);
-        if (g_state.aida.gpu_power > 0.5f) snprintf(s2, sizeof(s2), "%.0fC %.1fW", gpu_t, g_state.aida.gpu_power);
-        else if (gpu_t > 1.0f) snprintf(s2, sizeof(s2), "%.0f%% %.0fC", gpu_u, gpu_t);
-        else snprintf(s2, sizeof(s2), "%.0f%%", gpu_u);
+        if (live && g_state.aida.ram_total_gb > 0.1f && g_state.aida.ram_used_gb > 0.05f) {
+            snprintf(s1, sizeof(s1), "%2.0f%% %.1f/%.0fG", ram_u, g_state.aida.ram_used_gb, g_state.aida.ram_total_gb);
+        } else {
+            snprintf(s1, sizeof(s1), "%2.0f%%", ram_u);
+        }
+        if (g_state.aida.gpu_power > 0.5f) snprintf(s2, sizeof(s2), "%2.0f%% %.0fC %.1fW", gpu_u, gpu_t, g_state.aida.gpu_power);
+        else if (gpu_t > 1.0f) snprintf(s2, sizeof(s2), "%2.0f%% %.0fC", gpu_u, gpu_t);
+        else snprintf(s2, sizeof(s2), "%2.0f%%", gpu_u);
 
         float ssd_pct = g_state.aida.ssd_util;
         if (g_state.aida.ssd_temp > 1.0f) snprintf(s3, sizeof(s3), "%.0f%% %.0fC", ssd_pct, g_state.aida.ssd_temp);
@@ -318,9 +322,14 @@ static void render_crt(GfxCanvas &gfx) {
 
     // Middle info rail + 12-core phosphor matrix
     int my = y_top + h1 + 8;
-    char mbuf[44];
-    snprintf(mbuf, sizeof(mbuf), "RAM:%2.0f%% FAN:%d PWR:%.0fW",
-             ram_u, g_state.aida.fan_rpm, g_state.aida.cpu_power + g_state.aida.gpu_power);
+    char mbuf[48];
+    if (live && g_state.aida.ram_used_gb > 0.05f) {
+        snprintf(mbuf, sizeof(mbuf), "RAM:%2.0f%% %.1f/%.0fG FAN:%d",
+                 ram_u, g_state.aida.ram_used_gb, g_state.aida.ram_total_gb, g_state.aida.fan_rpm);
+    } else {
+        snprintf(mbuf, sizeof(mbuf), "RAM:%2.0f%% FAN:%d PWR:%.0fW",
+                 ram_u, g_state.aida.fan_rpm, g_state.aida.cpu_power + g_state.aida.gpu_power);
+    }
     gfx.drawText(6, my, mbuf, phos_d, 1);
 
     int barY = my + 12;

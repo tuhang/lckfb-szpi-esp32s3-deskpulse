@@ -9,9 +9,9 @@ enum class AppMode : uint8_t {
     LIQUID    = 1, // Gravity Glowing Liquid Tank (AI Quota / Tokens / Battery)
     DND       = 2, // Traffic Light / DND (with Orca Agent Auto-Link)
     HOURGLASS = 3, // Independent Gravity Pixel Sand Hourglass
-    CAMERA    = 4, // Orientation-Matched Retro CCD Camera
-    MUSIC     = 5, // System Audio FFT Spectrum + Now Playing (Cover + Lyrics + Prev/Play/Next)
-    FLOW      = 6, // Focus Flow KPM Tachometer + Sit Eye-Care Alert + Orca Summary
+    MUSIC     = 4, // System Audio FFT Spectrum + Now Playing (Cover + Lyrics + Prev/Play/Next)
+    FLOW      = 5, // Focus Flow KPM Tachometer + Sit Eye-Care Alert + Orca Summary
+    CAMERA    = 6, // Orientation-Matched Retro CCD Camera (placed last so BOOT shutter doesn't block cycling)
     COUNT     = 7
 };
 
