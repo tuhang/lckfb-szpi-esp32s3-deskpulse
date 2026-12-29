@@ -1,0 +1,5 @@
+.pio/
+.vscode/
+dist/
+rust_daemon/target/
+*.log

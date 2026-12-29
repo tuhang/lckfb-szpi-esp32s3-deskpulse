@@ -1,0 +1,89 @@
+name: Build & Release ESP32-S3 Desk Companion
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-firmware:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Cache PlatformIO
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cache/pip
+            ~/.platformio
+          key: ${{ runner.os }}-pio-${{ hashFiles('platformio.ini') }}
+          restore-keys: |
+            ${{ runner.os }}-pio-
+
+      - name: Install PlatformIO & esptool
+        run: pip install --upgrade platformio esptool
+
+      - name: Build ESP32-S3 firmware (CI build_dir)
+        run: |
+          python -c "p=open('platformio.ini').read(); p=p.replace('E:/PlatformIO/builds/ESP32_MSP','.pio/build').replace('E:/PlatformIO/cache/ESP32_MSP','.pio/cache'); open('platformio.ini','w').write(p)"
+          pio run -e lckfb_szpi_esp32s3
+
+      - name: Merge 4-in-1 flashable binary (0x0)
+        run: |
+          PIO_BUILD_DIR=.pio/build/lckfb_szpi_esp32s3 python scripts/merge_bin.py dist/esp32-s3-szpi-merged.bin
+          cp .pio/build/lckfb_szpi_esp32s3/firmware.bin dist/esp32-s3-szpi-app.bin
+
+      - name: Upload firmware artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: esp32-s3-firmware
+          path: dist/
+
+  build-daemon:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Build Rust Windows DeskPulse tray app
+        working-directory: rust_daemon
+        run: |
+          cargo build --release
+          New-Item -ItemType Directory -Force -Path ../dist-daemon | Out-Null
+          Copy-Item target/release/DeskPulse.exe ../dist-daemon/DeskPulse.exe
+
+      - name: Upload daemon artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-daemon
+          path: dist-daemon/
+
+  release:
+    needs: [build-firmware, build-daemon]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: release-files
+          merge-multiple: true
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            release-files/esp32-s3-szpi-merged.bin
+            release-files/esp32-s3-szpi-app.bin
+            release-files/DeskPulse.exe
+          generate_release_notes: true

@@ -1,0 +1,7 @@
+{
+  "model": "CODEX",
+  "ai_quota_pct": 76.0,
+  "token_pct": 34.0,
+  "tokens_k": 148,
+  "reset_in": "3h 15m"
+}
