@@ -1,6 +1,7 @@
 #include <Arduino.h>
 #include <string.h>
 #include <stdlib.h>
+#include "mbedtls/base64.h"
 #include "board_szp.h"
 #include "gfx.h"
 #include "state.h"
@@ -9,7 +10,7 @@ AppState g_state;
 static GfxCanvas s_gfx;
 static ImuData s_imu;
 
-static char s_rx_line[640];
+static char s_rx_line[1088];
 static size_t s_rx_len = 0;
 
 static float s_face_down_hold = 0.0f;
@@ -51,21 +52,33 @@ static bool json_get_str(const char *json, const char *key, char *out, size_t ma
     return true;
 }
 
-static void json_parse_cores(const char *json) {
-    const char *p = strstr(json, "\"c\":[");
+static bool json_decode_b64_field(const char *json, const char *key, uint8_t *dst, size_t max_bytes, size_t &out_len) {
+    char pat[32];
+    snprintf(pat, sizeof(pat), "\"%s\":\"", key);
+    const char *p = strstr(json, pat);
+    if (!p) return false;
+    p += strlen(pat);
+    const char *end = strchr(p, '"');
+    if (!end || end == p) { out_len = 0; return true; }
+    size_t b64_len = (size_t)(end - p);
+    return mbedtls_base64_decode(dst, max_bytes, &out_len, (const unsigned char *)p, b64_len) == 0;
+}
+
+static void json_parse_u8_array(const char *json, const char *key_prefix, uint8_t *dst, int max_n, int &out_cnt) {
+    const char *p = strstr(json, key_prefix);
     if (!p) return;
-    p += 5;
+    p += strlen(key_prefix);
     int idx = 0;
-    while (*p && *p != ']' && idx < Aida64Data::MAX_CORES) {
+    while (*p && *p != ']' && idx < max_n) {
         while (*p == ' ' || *p == ',') ++p;
         if (*p == ']' || !*p) break;
         char *endp = nullptr;
         long v = strtol(p, &endp, 10);
         if (endp == p) break;
-        g_state.aida.core_util[idx++] = (uint8_t)constrain((int)v, 0, 100);
+        dst[idx++] = (uint8_t)constrain((int)v, 0, 100);
         p = endp;
     }
-    if (idx > 0) g_state.aida.core_count = idx;
+    if (idx > 0) out_cnt = idx;
 }
 
 static void apply_rotation(ScreenRot next_rot) {
@@ -93,6 +106,45 @@ static void switch_mode(AppMode next_mode) {
 static void handle_serial_json(const char *line) {
     if (line[0] != '{') return;
 
+    // Fast path 1: 20-band WASAPI FFT spectrum (~15-20Hz)
+    if (strstr(line, "\"fft\":[")) {
+        int cnt = 0;
+        json_parse_u8_array(line, "\"fft\":[", g_state.music.bands, MusicData::BANDS, cnt);
+        if (cnt > 0) g_state.music.last_fft_ms = millis();
+        return;
+    }
+
+    // Fast path 2: Album cover 64x64 RGB565 chunk (512 bytes raw per chunk, 16 chunks = 8192 bytes)
+    int cov_i = -2;
+    if (json_get_int(line, "cov_i", cov_i)) {
+        if (cov_i < 0) {
+            g_state.music.has_cover = false;
+        } else if (cov_i < 16 && g_state.music.cover_rgb565) {
+            uint8_t *base = (uint8_t *)g_state.music.cover_rgb565 + cov_i * 512;
+            size_t out_len = 0;
+            if (json_decode_b64_field(line, "d", base, 512, out_len) && cov_i == 15) {
+                g_state.music.has_cover = true;
+            }
+        }
+        return;
+    }
+
+    // Fast path 3: CJK Title / Lyric 224x16 1-bit bitmap (448 bytes raw)
+    if (strstr(line, "\"b_title\":")) {
+        size_t olen = 0;
+        if (json_decode_b64_field(line, "b_title", g_state.music.title_bmp, MusicData::BMP_BYTES, olen)) {
+            g_state.music.has_title_bmp = (olen == MusicData::BMP_BYTES);
+        }
+        return;
+    }
+    if (strstr(line, "\"b_lyric\":")) {
+        size_t olen = 0;
+        if (json_decode_b64_field(line, "b_lyric", g_state.music.lyric_bmp, MusicData::BMP_BYTES, olen)) {
+            g_state.music.has_lyric_bmp = (olen == MusicData::BMP_BYTES);
+        }
+        return;
+    }
+
     float v = 0;
     int iv = 0;
     bool got_aida = false;
@@ -114,13 +166,10 @@ static void handle_serial_json(const char *line) {
     if (json_get_int(line, "fan", iv))    { g_state.aida.fan_rpm = iv; }
     if (json_get_float(line, "net_dk", v)){ g_state.aida.net_down_kbs = v; }
     if (json_get_float(line, "net_uk", v)){ g_state.aida.net_up_kbs = v; }
-    // Backward compatibility with MB/s keys
-    if (json_get_float(line, "net_d", v)) { g_state.aida.net_down_kbs = v * 1024.0f; }
-    if (json_get_float(line, "net_u", v)) { g_state.aida.net_up_kbs = v * 1024.0f; }
     if (json_get_int(line, "bat", iv))    { g_state.aida.battery_pct = iv; }
     if (json_get_int(line, "ac", iv))     { g_state.aida.ac_online = (iv != 0); }
     json_get_str(line, "src", g_state.aida.source, sizeof(g_state.aida.source));
-    json_parse_cores(line);
+    json_parse_u8_array(line, "\"c\":[", g_state.aida.core_util, Aida64Data::MAX_CORES, g_state.aida.core_count);
 
     if (got_aida) {
         g_state.aida.connected = true;
@@ -140,6 +189,26 @@ static void handle_serial_json(const char *line) {
     json_get_str(line, "model", g_state.quota.model_name, sizeof(g_state.quota.model_name));
     json_get_str(line, "reset", g_state.quota.reset_in, sizeof(g_state.quota.reset_in));
 
+    // Media metadata
+    if (json_get_int(line, "m_st", iv))  { g_state.music.playing = (iv == 1); g_state.music.active = (iv >= 0); }
+    if (json_get_int(line, "m_pos", iv)) { g_state.music.pos_sec = iv; }
+    if (json_get_int(line, "m_dur", iv)) { g_state.music.dur_sec = iv; }
+    json_get_str(line, "m_t", g_state.music.title_ascii, sizeof(g_state.music.title_ascii));
+    json_get_str(line, "m_a", g_state.music.artist_ascii, sizeof(g_state.music.artist_ascii));
+
+    // Focus Flow + Orca telemetry
+    if (json_get_int(line, "kpm", iv))     { g_state.flow.kpm = iv; if (iv > g_state.flow.kpm_peak) g_state.flow.kpm_peak = iv; }
+    if (json_get_int(line, "k_day", iv))   { g_state.flow.keys_today = (uint32_t)max(0, iv); }
+    if (json_get_int(line, "sit_m", iv))   { g_state.flow.sit_min = iv; }
+    if (json_get_int(line, "sit_lim", iv)) { g_state.flow.sit_limit_min = max(1, iv); }
+    if (json_get_int(line, "sit_al", iv))  { g_state.flow.sit_alert = (iv != 0); }
+    if (json_get_int(line, "orca_on", iv)) { g_state.flow.orca_online = (iv != 0); }
+    if (json_get_int(line, "orca_r", iv))  { g_state.flow.orca_running = iv; }
+    if (json_get_int(line, "orca_w", iv))  { g_state.flow.orca_waiting = iv; }
+    if (json_get_int(line, "orca_d", iv))  { g_state.flow.orca_done = iv; }
+    if (json_get_int(line, "orca_e", iv))  { g_state.flow.orca_error = iv; }
+    json_get_str(line, "orca_ws", g_state.flow.orca_workspace, sizeof(g_state.flow.orca_workspace));
+
     // DND Traffic Light
     char dnd_s[16] = "";
     if (json_get_str(line, "dnd", dnd_s, sizeof(dnd_s))) {
@@ -150,22 +219,12 @@ static void handle_serial_json(const char *line) {
     json_get_str(line, "dnd_lbl", g_state.dnd.label, sizeof(g_state.dnd.label));
     json_get_str(line, "dnd_sub", g_state.dnd.sublabel, sizeof(g_state.dnd.sublabel));
 
-    // Remote controls & DisplayConfig customization
-    if (json_get_int(line, "set_mode", iv) && iv >= 0 && iv < (int)AppMode::COUNT) {
-        switch_mode((AppMode)iv);
-    }
-    if (json_get_int(line, "set_style", iv)) {
-        g_state.mon_style = (iv == 1) ? MonitorStyle::CRT : MonitorStyle::BTOP;
-    }
-    if (json_get_int(line, "auto_rot", iv)) {
-        g_state.cfg.auto_rotate = (iv != 0);
-    }
-    if (json_get_int(line, "rot_inv", iv)) {
-        g_state.cfg.rot_invert = (iv != 0);
-    }
-    if (json_get_int(line, "set_rot", iv) && iv >= 0 && iv <= 3) {
-        apply_rotation((ScreenRot)iv);
-    }
+    // Remote controls & DisplayConfig
+    if (json_get_int(line, "set_mode", iv) && iv >= 0 && iv < (int)AppMode::COUNT) switch_mode((AppMode)iv);
+    if (json_get_int(line, "set_style", iv)) g_state.mon_style = (iv == 1) ? MonitorStyle::CRT : MonitorStyle::BTOP;
+    if (json_get_int(line, "auto_rot", iv))  g_state.cfg.auto_rotate = (iv != 0);
+    if (json_get_int(line, "rot_inv", iv))   g_state.cfg.rot_invert = (iv != 0);
+    if (json_get_int(line, "set_rot", iv) && iv >= 0 && iv <= 3) apply_rotation((ScreenRot)iv);
     if (json_get_int(line, "bright", iv)) {
         g_state.cfg.brightness = (uint8_t)constrain(iv, 5, 100);
         if (!g_state.dnd.muted_face_down) bsp_lcd_set_brightness(g_state.cfg.brightness);
@@ -173,6 +232,7 @@ static void handle_serial_json(const char *line) {
     if (json_get_int(line, "show_cores", iv)) g_state.cfg.show_cores = (iv != 0);
     if (json_get_int(line, "show_net", iv))   g_state.cfg.show_net = (iv != 0);
     if (json_get_int(line, "show_ssd", iv))   g_state.cfg.show_ssd = (iv != 0);
+    if (json_get_int(line, "orca_auto", iv))  g_state.cfg.orca_auto_dnd = (iv != 0);
     json_get_str(line, "title", g_state.cfg.custom_title, sizeof(g_state.cfg.custom_title));
     if (json_get_int(line, "shutter", iv) && iv == 1) {
         if (g_state.mode != AppMode::CAMERA) switch_mode(AppMode::CAMERA);
@@ -226,9 +286,9 @@ static void poll_boot_button() {
 
 static void draw_mode_dots(GfxCanvas &gfx) {
     int n = (int)AppMode::COUNT;
-    int spacing = 13;
+    int spacing = 11;
     int start_x = gfx.width() / 2 - ((n - 1) * spacing) / 2;
-    int y = gfx.height() - 7;
+    int y = gfx.height() - 6;
     for (int i = 0; i < n; ++i) {
         bool active = (i == (int)g_state.mode);
         gfx.fillCircle(start_x + i * spacing, y, active ? 3 : 2,
@@ -244,7 +304,6 @@ void setup() {
     g_state.sd_ok = bsp_sd_available();
     bool gfx_ok = s_gfx.init();
 
-    // Sample IMU once at boot so startup orientation matches physical posture immediately
     bsp_imu_read(s_imu);
     if (s_imu.ok) {
         ScreenRot boot_rot = bsp_imu_detect_rot(s_imu, ScreenRot::ROT_90, 0.55f);
@@ -256,10 +315,11 @@ void setup() {
 
     mode_liquid_init();
     mode_hg_init();
+    mode_music_init();
 
-    Serial.printf("{\"event\":\"boot\",\"bsp\":%d,\"gfx\":%d,\"sd\":%d,\"psram\":%u,\"rot\":%d,\"ax\":%.2f,\"ay\":%.2f,\"az\":%.2f}\n",
+    Serial.printf("{\"event\":\"boot\",\"bsp\":%d,\"gfx\":%d,\"sd\":%d,\"psram\":%u,\"rot\":%d}\n",
                   ok ? 1 : 0, gfx_ok ? 1 : 0, g_state.sd_ok ? 1 : 0,
-                  (unsigned)ESP.getPsramSize(), (int)g_state.rot, s_imu.ax, s_imu.ay, s_imu.az);
+                  (unsigned)ESP.getPsramSize(), (int)g_state.rot);
 }
 
 void loop() {
@@ -275,7 +335,6 @@ void loop() {
     bsp_imu_read(s_imu);
 
     if (s_imu.ok) {
-        // 1) Flip face-down -> sleep backlight
         bool face_down = (s_imu.az < -0.82f && fabsf(s_imu.ax) < 0.42f && fabsf(s_imu.ay) < 0.42f);
         if (face_down) {
             s_face_down_hold += dt;
@@ -295,7 +354,6 @@ void loop() {
             }
         }
 
-        // 2) Global 4-way gyro auto-rotation with hysteresis (respects auto_rotate & rot_invert)
         if (g_state.cfg.auto_rotate) {
             float rot_thresh = (g_state.mode == AppMode::LIQUID) ? 0.78f : 0.52f;
             ScreenRot want = bsp_imu_detect_rot(s_imu, g_state.rot, rot_thresh);
@@ -320,7 +378,6 @@ void loop() {
         }
     }
 
-    // Touch gestures (already remapped into active screen rotation!)
     TouchEvent tev = bsp_touch_poll();
     if (tev.gesture == Gesture::SWIPE_LEFT) {
         uint8_t next = ((uint8_t)g_state.mode + 1) % (uint8_t)AppMode::COUNT;
@@ -335,34 +392,22 @@ void loop() {
             case AppMode::DND:       mode_dnd_on_tap(tev.x, tev.y); break;
             case AppMode::HOURGLASS: mode_hg_on_tap(tev.x, tev.y); break;
             case AppMode::CAMERA:    mode_camera_trigger_shutter(); break;
+            case AppMode::MUSIC:     mode_music_on_tap(tev.x, tev.y); break;
+            case AppMode::FLOW:      mode_flow_on_tap(tev.x, tev.y); break;
             default: break;
         }
     }
 
     if (!g_state.dnd.muted_face_down) {
         switch (g_state.mode) {
-            case AppMode::AIDA64:
-                mode_aida64_update(dt);
-                mode_aida64_render(s_gfx);
-                break;
-            case AppMode::LIQUID:
-                mode_liquid_update(dt, s_imu);
-                mode_liquid_render(s_gfx);
-                break;
-            case AppMode::DND:
-                mode_dnd_update(dt);
-                mode_dnd_render(s_gfx);
-                break;
-            case AppMode::HOURGLASS:
-                mode_hg_update(dt, s_imu);
-                mode_hg_render(s_gfx);
-                break;
-            case AppMode::CAMERA:
-                mode_camera_update(dt);
-                mode_camera_render(s_gfx);
-                break;
-            default:
-                break;
+            case AppMode::AIDA64:    mode_aida64_update(dt); mode_aida64_render(s_gfx); break;
+            case AppMode::LIQUID:    mode_liquid_update(dt, s_imu); mode_liquid_render(s_gfx); break;
+            case AppMode::DND:       mode_dnd_update(dt); mode_dnd_render(s_gfx); break;
+            case AppMode::HOURGLASS: mode_hg_update(dt, s_imu); mode_hg_render(s_gfx); break;
+            case AppMode::CAMERA:    mode_camera_update(dt); mode_camera_render(s_gfx); break;
+            case AppMode::MUSIC:     mode_music_update(dt); mode_music_render(s_gfx); break;
+            case AppMode::FLOW:      mode_flow_update(dt); mode_flow_render(s_gfx); break;
+            default: break;
         }
         draw_mode_dots(s_gfx);
         bsp_lcd_flush(s_gfx.buffer());

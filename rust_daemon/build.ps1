@@ -7,6 +7,7 @@ $env:PATH = "E:\Rust\cargo\bin;E:\Rust\w64devkit\bin;$env:PATH"
 Push-Location $PSScriptRoot
 try {
     & cargo build --release
+    if ($LASTEXITCODE -ne 0) { throw "cargo build failed with exit code $LASTEXITCODE" }
     $exe = "E:\Rust\target-deskpulse\release\DeskPulse.exe"
     $destDir = "E:\DeskPulse"
     New-Item -ItemType Directory -Force -Path $destDir | Out-Null
