@@ -177,16 +177,20 @@ static void render_btop(GfxCanvas &gfx) {
         else if (gpu_t > 1.0f) snprintf(s2, sizeof(s2), "%2.0f%% %.0fC", gpu_u, gpu_t);
         else snprintf(s2, sizeof(s2), "%2.0f%%", gpu_u);
 
-        float ssd_pct = g_state.aida.ssd_util;
-        if (g_state.aida.ssd_temp > 1.0f) snprintf(s3, sizeof(s3), "%.0f%% %.0fC", ssd_pct, g_state.aida.ssd_temp);
-        else snprintf(s3, sizeof(s3), "C:%.0f%%", ssd_pct);
+        int kpm_v = g_state.flow.kpm;
+        int kpm_pk = g_state.flow.kpm_peak;
+        if (kpm_pk > 0) snprintf(s3, sizeof(s3), "%d PK:%d", kpm_v, kpm_pk);
+        else snprintf(s3, sizeof(s3), "%d /m", kpm_v);
+        float kpm_pct = constrain((float)kpm_v * 100.0f / 200.0f, 0.0f, 100.0f);
+        uint16_t kpm_col = (kpm_v >= 140) ? rgb565_be(255, 78, 110)
+                         : ((kpm_v >= 80) ? amber : mint);
 
-        int rows_cnt = (h >= 96 && g_state.cfg.show_ssd) ? 3 : 2;
+        int rows_cnt = (h >= 78 && g_state.cfg.show_ssd) ? 3 : 2;
         int stepY = (h - 14) / rows_cnt;
-        const char *lbls[3] = {"RAM", "GPU", "SSD"};
+        const char *lbls[3] = {"RAM", "GPU", "KPM"};
         const char *vals[3] = {s1, s2, s3};
-        float pcts[3]       = {ram_u, gpu_u, ssd_pct};
-        uint16_t cols3[3]   = {violet, cyan, mint};
+        float pcts[3]       = {ram_u, gpu_u, kpm_pct};
+        uint16_t cols3[3]   = {violet, cyan, kpm_col};
 
         for (int k = 0; k < rows_cnt; ++k) {
             int ry = y + 9 + k * stepY;
@@ -250,9 +254,9 @@ static void render_btop(GfxCanvas &gfx) {
     } else {
         int my = cy + ch + 8;
         if (g_state.cfg.show_net) {
-            int mh = 72;
+            int mh = 80;
             draw_mem_gpu_box(5, my, W - 10, mh);
-            int ny = my + mh + 8;
+            int ny = my + mh + 6;
             int nh = H - ny - 16;
             draw_net_box(5, ny, W - 10, nh);
         } else {
@@ -324,11 +328,11 @@ static void render_crt(GfxCanvas &gfx) {
     int my = y_top + h1 + 8;
     char mbuf[48];
     if (live && g_state.aida.ram_used_gb > 0.05f) {
-        snprintf(mbuf, sizeof(mbuf), "RAM:%2.0f%% %.1f/%.0fG FAN:%d",
-                 ram_u, g_state.aida.ram_used_gb, g_state.aida.ram_total_gb, g_state.aida.fan_rpm);
+        snprintf(mbuf, sizeof(mbuf), "RAM:%2.0f%% %.1f/%.0fG KPM:%d",
+                 ram_u, g_state.aida.ram_used_gb, g_state.aida.ram_total_gb, g_state.flow.kpm);
     } else {
-        snprintf(mbuf, sizeof(mbuf), "RAM:%2.0f%% FAN:%d PWR:%.0fW",
-                 ram_u, g_state.aida.fan_rpm, g_state.aida.cpu_power + g_state.aida.gpu_power);
+        snprintf(mbuf, sizeof(mbuf), "RAM:%2.0f%% KPM:%d FAN:%d",
+                 ram_u, g_state.flow.kpm, g_state.aida.fan_rpm);
     }
     gfx.drawText(6, my, mbuf, phos_d, 1);
 

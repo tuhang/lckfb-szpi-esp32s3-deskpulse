@@ -144,6 +144,13 @@ static void handle_serial_json(const char *line) {
         }
         return;
     }
+    if (strstr(line, "\"b_orca_ws\":")) {
+        size_t olen = 0;
+        if (json_decode_b64_field(line, "b_orca_ws", g_state.flow.orca_ws_bmp, MusicData::BMP_BYTES, olen)) {
+            g_state.flow.has_orca_ws_bmp = (olen == MusicData::BMP_BYTES);
+        }
+        return;
+    }
 
     float v = 0;
     int iv = 0;
@@ -202,11 +209,13 @@ static void handle_serial_json(const char *line) {
     if (json_get_int(line, "sit_m", iv))   { g_state.flow.sit_min = iv; }
     if (json_get_int(line, "sit_lim", iv)) { g_state.flow.sit_limit_min = max(1, iv); }
     if (json_get_int(line, "sit_al", iv))  { g_state.flow.sit_alert = (iv != 0); }
-    if (json_get_int(line, "orca_on", iv)) { g_state.flow.orca_online = (iv != 0); }
-    if (json_get_int(line, "orca_r", iv))  { g_state.flow.orca_running = iv; }
-    if (json_get_int(line, "orca_w", iv))  { g_state.flow.orca_waiting = iv; }
-    if (json_get_int(line, "orca_d", iv))  { g_state.flow.orca_done = iv; }
-    if (json_get_int(line, "orca_e", iv))  { g_state.flow.orca_error = iv; }
+    if (json_get_int(line, "orca_on", iv))  { g_state.flow.orca_online = (iv != 0); }
+    if (json_get_int(line, "orca_r", iv))   { g_state.flow.orca_running = iv; }
+    if (json_get_int(line, "orca_w", iv))   { g_state.flow.orca_waiting = iv; }
+    if (json_get_int(line, "orca_d", iv))   { g_state.flow.orca_done = iv; }
+    if (json_get_int(line, "orca_e", iv))   { g_state.flow.orca_error = iv; }
+    if (json_get_int(line, "orca_int", iv)) { g_state.flow.orca_poll_sec = iv; }
+    json_get_str(line, "orca_ag", g_state.flow.orca_agent, sizeof(g_state.flow.orca_agent));
     json_get_str(line, "orca_ws", g_state.flow.orca_workspace, sizeof(g_state.flow.orca_workspace));
 
     // DND Traffic Light
@@ -392,6 +401,7 @@ void loop() {
     } else if (tev.gesture == Gesture::TAP) {
         switch (g_state.mode) {
             case AppMode::AIDA64:    mode_aida64_on_tap(tev.x, tev.y); break;
+            case AppMode::ORCA:      mode_orca_on_tap(tev.x, tev.y); break;
             case AppMode::LIQUID:    mode_liquid_on_tap(tev.x, tev.y); break;
             case AppMode::DND:       mode_dnd_on_tap(tev.x, tev.y); break;
             case AppMode::HOURGLASS: mode_hg_on_tap(tev.x, tev.y); break;
@@ -405,6 +415,7 @@ void loop() {
     if (!g_state.dnd.muted_face_down) {
         switch (g_state.mode) {
             case AppMode::AIDA64:    mode_aida64_update(dt); mode_aida64_render(s_gfx); break;
+            case AppMode::ORCA:      mode_orca_update(dt); mode_orca_render(s_gfx); break;
             case AppMode::LIQUID:    mode_liquid_update(dt, s_imu); mode_liquid_render(s_gfx); break;
             case AppMode::DND:       mode_dnd_update(dt); mode_dnd_render(s_gfx); break;
             case AppMode::HOURGLASS: mode_hg_update(dt, s_imu); mode_hg_render(s_gfx); break;

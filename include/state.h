@@ -6,13 +6,14 @@
 
 enum class AppMode : uint8_t {
     AIDA64    = 0, // PC Monitor (Style A: btop++ / Style D: Retro CRT)
-    LIQUID    = 1, // Gravity Glowing Liquid Tank (AI Quota / Tokens / Battery)
-    DND       = 2, // Traffic Light / DND (with Orca Agent Auto-Link)
-    HOURGLASS = 3, // Independent Gravity Pixel Sand Hourglass
-    MUSIC     = 4, // System Audio FFT Spectrum + Now Playing (Cover + Lyrics + Prev/Play/Next)
-    FLOW      = 5, // Focus Flow KPM Tachometer + Sit Eye-Care Alert + Orca Summary
-    CAMERA    = 6, // Orientation-Matched Retro CCD Camera (placed last so BOOT shutter doesn't block cycling)
-    COUNT     = 7
+    ORCA      = 1, // Dedicated Large-Font Orca Agent Live Dashboard
+    LIQUID    = 2, // Gravity Glowing Liquid Tank (AI Quota / Tokens / Battery)
+    DND       = 3, // Traffic Light / DND (with Orca Agent Auto-Link)
+    HOURGLASS = 4, // Independent Gravity Pixel Sand Hourglass
+    MUSIC     = 5, // System Audio FFT Spectrum + Now Playing (Cover + Lyrics + Prev/Play/Next)
+    FLOW      = 6, // Focus Flow KPM Tachometer + Sit Eye-Care Alert
+    CAMERA    = 7, // Orientation-Matched Retro CCD Camera (placed last so BOOT short-press always cycles)
+    COUNT     = 8
 };
 
 enum class MonitorStyle : uint8_t {
@@ -135,7 +136,11 @@ struct FlowOrcaData {
     int orca_waiting = 0;
     int orca_done = 0;
     int orca_error = 0;
+    int orca_poll_sec = 10;
+    char orca_agent[16] = "ORCA";
     char orca_workspace[24] = "ORCA";
+    bool has_orca_ws_bmp = false;
+    uint8_t orca_ws_bmp[MusicData::BMP_BYTES] = {0};
 };
 
 struct AppState {
@@ -158,6 +163,11 @@ extern AppState g_state;
 void mode_aida64_on_tap(int x, int y);
 void mode_aida64_update(float dt);
 void mode_aida64_render(class GfxCanvas &gfx);
+
+// Mode 1: Dedicated Large-Font Orca Agent Dashboard
+void mode_orca_on_tap(int x, int y);
+void mode_orca_update(float dt);
+void mode_orca_render(class GfxCanvas &gfx);
 
 // Mode 1: Gravity Glowing Liquid
 void mode_liquid_init();

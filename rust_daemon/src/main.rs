@@ -335,6 +335,7 @@ struct DisplayConfig {
     show_net: bool,
     show_ssd: bool,
     orca_auto: bool,
+    orca_poll_sec: i32,
     sit_limit_min: i32,
     title: String,
     dnd: String,
@@ -355,6 +356,7 @@ impl Default for DisplayConfig {
             show_net: true,
             show_ssd: true,
             orca_auto: true,
+            orca_poll_sec: 10,
             sit_limit_min: 45,
             title: String::new(),
             dnd: "GREEN".to_string(),
@@ -985,12 +987,12 @@ fn build_status_json(st: &SharedState) -> String {
     .trim_end_matches('}')
     .to_string()
         + &format!(
-            ",\"orca_auto\":{},\"sit_limit_min\":{},\"media\":{{\"active\":{},\"playing\":{},\"title\":\"{}\",\"artist\":\"{}\",\"lyric\":\"{}\",\"pos\":{},\"dur\":{},\"cover_png\":\"{}\",\"bands\":[{}]}},\"flow\":{{\"kpm\":{},\"kpm_peak\":{},\"keys_today\":{},\"sit_min\":{},\"sit_limit_min\":{},\"sit_alert\":{},\"orca_online\":{},\"orca_running\":{},\"orca_waiting\":{},\"orca_done\":{},\"orca_error\":{},\"orca_workspace\":\"{}\"}}}}",
-            c.orca_auto, c.sit_limit_min,
+            ",\"orca_auto\":{},\"orca_poll_sec\":{},\"sit_limit_min\":{},\"media\":{{\"active\":{},\"playing\":{},\"title\":\"{}\",\"artist\":\"{}\",\"lyric\":\"{}\",\"pos\":{},\"dur\":{},\"cover_png\":\"{}\",\"bands\":[{}]}},\"flow\":{{\"kpm\":{},\"kpm_peak\":{},\"keys_today\":{},\"sit_min\":{},\"sit_limit_min\":{},\"sit_alert\":{},\"orca_online\":{},\"orca_running\":{},\"orca_waiting\":{},\"orca_done\":{},\"orca_error\":{},\"orca_poll_sec\":{},\"orca_agent\":\"{}\",\"orca_workspace\":\"{}\"}}}}",
+            c.orca_auto, c.orca_poll_sec, c.sit_limit_min,
             m.active, m.playing, json_escape(&m.title), json_escape(&m.artist), json_escape(&m.current_lyric),
             m.pos_sec, m.dur_sec, m.cover_png_b64, bands_s.join(","),
             f.kpm, f.kpm_peak, f.keys_today, f.sit_min, f.sit_limit_min, f.sit_alert,
-            f.orca_online, f.orca_running, f.orca_waiting, f.orca_done, f.orca_error, json_escape(&f.orca_workspace)
+            f.orca_online, f.orca_running, f.orca_waiting, f.orca_done, f.orca_error, f.orca_poll_sec, json_escape(&f.orca_agent), json_escape(&f.orca_workspace)
         )
 }
 
@@ -1024,7 +1026,7 @@ fn handle_http_client(mut stream: TcpStream, st: Arc<SharedState>) {
 
     if method == "POST" && path == "/api/config" {
         let mut c = st.cfg.lock().unwrap();
-        if let Some(v) = json_num_val(body, "mode") { c.mode = (v as u8).min(6); }
+        if let Some(v) = json_num_val(body, "mode") { c.mode = (v as u8).min(7); }
         if let Some(v) = json_num_val(body, "style") { c.style = (v as u8).min(1); }
         if let Some(v) = json_bool_val(body, "auto_rot") { c.auto_rot = v; }
         if let Some(v) = json_bool_val(body, "rot_inv") { c.rot_inv = v; }
@@ -1034,6 +1036,11 @@ fn handle_http_client(mut stream: TcpStream, st: Arc<SharedState>) {
         if let Some(v) = json_bool_val(body, "show_net") { c.show_net = v; }
         if let Some(v) = json_bool_val(body, "show_ssd") { c.show_ssd = v; }
         if let Some(v) = json_bool_val(body, "orca_auto") { c.orca_auto = v; }
+        if let Some(v) = json_num_val(body, "orca_poll_sec") {
+            let sec = if v <= 0.0 { 0 } else { (v as i32).clamp(5, 120) };
+            c.orca_poll_sec = sec;
+            flow_orca::set_orca_poll_sec(sec);
+        }
         if let Some(v) = json_num_val(body, "sit_limit_min") {
             let lim = (v as i32).clamp(5, 180);
             c.sit_limit_min = lim;
@@ -1043,6 +1050,7 @@ fn handle_http_client(mut stream: TcpStream, st: Arc<SharedState>) {
         if let Some(s) = json_str_val(body, "dnd") { c.dnd = s.to_uppercase(); }
         if let Some(s) = json_str_val(body, "dnd_lbl") { c.dnd_lbl = s.chars().take(19).collect(); }
         if let Some(s) = json_str_val(body, "dnd_sub") { c.dnd_sub = s.chars().take(23).collect(); }
+        flow_orca::set_orca_mode_hint(c.mode, c.orca_auto);
         let snap = c.clone();
         drop(c);
         push_full_config(&snap);
@@ -1074,6 +1082,7 @@ fn handle_http_client(mut stream: TcpStream, st: Arc<SharedState>) {
                 "media_play" => media_smtc::send_media_key("play"),
                 "media_next" => media_smtc::send_media_key("next"),
                 "sit_reset" => flow_orca::trigger_sit_reset(),
+                "orca_refresh" => flow_orca::trigger_orca_refresh(),
                 "start_aida64" => shell_open(r"E:\AIDA64 Extreme\aida64.exe"),
                 "open_photos" => {
                     let _ = fs::create_dir_all(&st.photo_dir);
@@ -1165,6 +1174,7 @@ fn run_serial_worker(st: Arc<SharedState>) {
         let mut sent_cover_ver: u64 = 0;
         let mut sent_title_ver: u64 = 0;
         let mut sent_lyric_ver: u64 = 0;
+        let mut sent_orca_ws_ver: u64 = 0;
         let mut tmp = [0u8; 1024];
 
         while !st.paused.load(Ordering::Relaxed) {
@@ -1179,7 +1189,9 @@ fn run_serial_worker(st: Arc<SharedState>) {
                             match ev {
                                 "mode" => {
                                     if let Some(m) = json_num_val(&line, "mode") {
-                                        st.cfg.lock().unwrap().mode = m as u8;
+                                        let mut c = st.cfg.lock().unwrap();
+                                        c.mode = m as u8;
+                                        flow_orca::set_orca_mode_hint(c.mode, c.orca_auto);
                                     }
                                 }
                                 "style" => {
@@ -1206,6 +1218,9 @@ fn run_serial_worker(st: Arc<SharedState>) {
                                 }
                                 "sit_reset" => {
                                     flow_orca::trigger_sit_reset();
+                                }
+                                "orca_refresh" => {
+                                    flow_orca::trigger_orca_refresh();
                                 }
                                 "photo_begin" => {
                                     photo_b64.clear();
@@ -1251,19 +1266,34 @@ fn run_serial_worker(st: Arc<SharedState>) {
                 *st.quota.lock().unwrap() = qf;
             }
 
-            // Fast-path FFT stream (~16 FPS) while audio active or in Music mode
+            // Fast-path FFT stream (~16 FPS) while audio active or in Music mode (Mode 5)
             if !photo_active && last_fft_tx.elapsed() >= Duration::from_millis(60) {
                 last_fft_tx = Instant::now();
                 let a = st.audio.lock().unwrap().clone();
-                if a.active || st.cfg.lock().unwrap().mode == 4 {
+                if a.active || st.cfg.lock().unwrap().mode == 5 {
                     let bs: Vec<String> = a.bands.iter().map(|v| v.to_string()).collect();
                     let fft_line = format!("{{\"fft\":[{}]}}\n", bs.join(","));
                     if !ser.write_all(fft_line.as_bytes()) { break; }
                 }
             }
 
-            // Send CJK title/lyric bitmaps & 64x64 album cover ONLY when version changes
+            // Send CJK title/lyric/Orca-workspace bitmaps & 64x64 album cover ONLY when version changes
             if !photo_active {
+                let f_ws = {
+                    let f = st.flow.lock().unwrap();
+                    if f.ws_ver != sent_orca_ws_ver {
+                        Some((f.ws_ver, f.ws_bmp))
+                    } else {
+                        None
+                    }
+                };
+                if let Some((ver, bmp_opt)) = f_ws {
+                    sent_orca_ws_ver = ver;
+                    if let Some(wb) = bmp_opt {
+                        let line = format!("{{\"b_orca_ws\":\"{}\"}}\n", media_smtc::base64_encode(&wb));
+                        if !ser.write_all(line.as_bytes()) { break; }
+                    }
+                }
                 let m = st.media.lock().unwrap().clone();
                 if m.title_ver != sent_title_ver {
                     sent_title_ver = m.title_ver;
@@ -1316,7 +1346,7 @@ fn run_serial_worker(st: Arc<SharedState>) {
                 let m_a_ascii: String = m.artist.chars().filter(|c| c.is_ascii_graphic() || *c == ' ').take(24).collect();
 
                 let payload = format!(
-                    "{{\"cpu_u\":{:.1},\"cpu_t\":{:.1},\"cpu_c\":{:.0},\"cpu_w\":{:.1},\"gpu_u\":{:.1},\"gpu_t\":{:.1},\"gpu_v\":{:.1},\"gpu_w\":{:.1},\"ram_u\":{:.1},\"ram_g\":{:.1},\"ram_t\":{:.1},\"ssd_u\":{:.1},\"ssd_t\":{:.1},\"ssd_r\":{:.1},\"ssd_w\":{:.1},\"fan\":{},\"net_dk\":{:.1},\"net_uk\":{:.1},\"bat\":{},\"ac\":{},\"src\":\"{}\"{},\"ai_q\":{:.1},\"tok_p\":{:.1},\"tok_k\":{},\"model\":\"{}\",\"reset\":\"{}\",\"m_st\":{},\"m_pos\":{},\"m_dur\":{},\"m_t\":\"{}\",\"m_a\":\"{}\",\"kpm\":{},\"k_day\":{},\"sit_m\":{},\"sit_lim\":{},\"sit_al\":{},\"orca_on\":{},\"orca_r\":{},\"orca_w\":{},\"orca_d\":{},\"orca_e\":{},\"orca_ws\":\"{}\"}}\n",
+                    "{{\"cpu_u\":{:.1},\"cpu_t\":{:.1},\"cpu_c\":{:.0},\"cpu_w\":{:.1},\"gpu_u\":{:.1},\"gpu_t\":{:.1},\"gpu_v\":{:.1},\"gpu_w\":{:.1},\"ram_u\":{:.1},\"ram_g\":{:.1},\"ram_t\":{:.1},\"ssd_u\":{:.1},\"ssd_t\":{:.1},\"ssd_r\":{:.1},\"ssd_w\":{:.1},\"fan\":{},\"net_dk\":{:.1},\"net_uk\":{:.1},\"bat\":{},\"ac\":{},\"src\":\"{}\"{},\"ai_q\":{:.1},\"tok_p\":{:.1},\"tok_k\":{},\"model\":\"{}\",\"reset\":\"{}\",\"m_st\":{},\"m_pos\":{},\"m_dur\":{},\"m_t\":\"{}\",\"m_a\":\"{}\",\"kpm\":{},\"k_day\":{},\"sit_m\":{},\"sit_lim\":{},\"sit_al\":{},\"orca_on\":{},\"orca_r\":{},\"orca_w\":{},\"orca_d\":{},\"orca_e\":{},\"orca_int\":{},\"orca_ag\":\"{}\",\"orca_ws\":\"{}\"}}\n",
                     t.cpu_u, t.cpu_t, t.cpu_c, t.cpu_w,
                     t.gpu_u, t.gpu_t, t.gpu_v, t.gpu_w,
                     t.ram_u, t.ram_g, t.ram_t,
@@ -1329,8 +1359,8 @@ fn run_serial_worker(st: Arc<SharedState>) {
                     json_escape(if m_t_ascii.is_empty() { "NOW PLAYING" } else { &m_t_ascii }),
                     json_escape(if m_a_ascii.is_empty() { "MEDIA" } else { &m_a_ascii }),
                     f.kpm, f.keys_today, f.sit_min, f.sit_limit_min, if f.sit_alert { 1 } else { 0 },
-                    if f.orca_online { 1 } else { 0 }, f.orca_running, f.orca_waiting, f.orca_done, f.orca_error,
-                    json_escape(&f.orca_workspace)
+                    if f.orca_online { 1 } else { 0 }, f.orca_running, f.orca_waiting, f.orca_done, f.orca_error, f.orca_poll_sec,
+                    json_escape(&f.orca_agent), json_escape(&f.orca_workspace_ascii)
                 );
                 if !ser.write_all(payload.as_bytes()) { break; }
                 let st_line = format!("{} 已连接 ({})", st.port_name, t.src);
@@ -1409,9 +1439,9 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                     drop(c);
                     push_cmd(&format!("{{\"set_mode\":0,\"set_style\":{}}}", s));
                 }
-                CMD_DND_GREEN  => push_cmd("{\"set_mode\":2,\"dnd\":\"GREEN\",\"dnd_lbl\":\"AVAILABLE\",\"dnd_sub\":\"OPEN TO CHAT\"}"),
-                CMD_DND_YELLOW => push_cmd("{\"set_mode\":2,\"dnd\":\"YELLOW\",\"dnd_lbl\":\"FOCUSING\",\"dnd_sub\":\"WAIT / APPROVAL\"}"),
-                CMD_DND_RED    => push_cmd("{\"set_mode\":2,\"dnd\":\"RED\",\"dnd_lbl\":\"DO NOT DISTURB\",\"dnd_sub\":\"ON AIR / BUSY\"}"),
+                CMD_DND_GREEN  => push_cmd("{\"set_mode\":3,\"dnd\":\"GREEN\",\"dnd_lbl\":\"AVAILABLE\",\"dnd_sub\":\"OPEN TO CHAT\"}"),
+                CMD_DND_YELLOW => push_cmd("{\"set_mode\":3,\"dnd\":\"YELLOW\",\"dnd_lbl\":\"FOCUSING\",\"dnd_sub\":\"WAIT / APPROVAL\"}"),
+                CMD_DND_RED    => push_cmd("{\"set_mode\":3,\"dnd\":\"RED\",\"dnd_lbl\":\"DO NOT DISTURB\",\"dnd_sub\":\"ON AIR / BUSY\"}"),
                 CMD_SHUTTER    => push_cmd("{\"shutter\":1}"),
                 CMD_OPEN_PHOTOS => {
                     let _ = fs::create_dir_all(&state().photo_dir);

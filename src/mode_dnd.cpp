@@ -42,7 +42,7 @@ void mode_dnd_update(float dt) {
         if (g_state.flow.orca_error > 0) {
             g_state.dnd.state = DndState::RED;
             snprintf(g_state.dnd.label, sizeof(g_state.dnd.label), "ORCA ERROR");
-            snprintf(g_state.dnd.sublabel, sizeof(g_state.dnd.sublabel), "%d ERR · %s",
+            snprintf(g_state.dnd.sublabel, sizeof(g_state.dnd.sublabel), "%d ERR / %.11s",
                      g_state.flow.orca_error, g_state.flow.orca_workspace);
         } else if (g_state.flow.orca_waiting > 0) {
             g_state.dnd.state = DndState::YELLOW;
@@ -52,12 +52,12 @@ void mode_dnd_update(float dt) {
         } else if (g_state.flow.orca_running > 0) {
             g_state.dnd.state = DndState::GREEN;
             snprintf(g_state.dnd.label, sizeof(g_state.dnd.label), "ORCA WORKING");
-            snprintf(g_state.dnd.sublabel, sizeof(g_state.dnd.sublabel), "%d ACTIVE · %s",
+            snprintf(g_state.dnd.sublabel, sizeof(g_state.dnd.sublabel), "%d RUN / %.11s",
                      g_state.flow.orca_running, g_state.flow.orca_workspace);
         } else {
             g_state.dnd.state = DndState::GREEN;
             snprintf(g_state.dnd.label, sizeof(g_state.dnd.label), "ORCA READY");
-            snprintf(g_state.dnd.sublabel, sizeof(g_state.dnd.sublabel), "%d DONE · IDLE",
+            snprintf(g_state.dnd.sublabel, sizeof(g_state.dnd.sublabel), "%d DONE / IDLE",
                      g_state.flow.orca_done);
         }
     }
